@@ -20,12 +20,19 @@ Run `./setup.sh` to install, `./setup.sh uninstall` to remove.
 
 ### Claude Code hook (`haiku-safety-hook.py`)
 
-Three-tier decision flow:
+Decision flow:
 1. **Instant allow** — read-only tools (`Read`, `Glob`, `Grep`, etc.) with paths inside the project directory, plus `Task` (subagent spawning). No LLM call.
-2. **LLM auto-approve** — everything else goes to the checker LLM. Normal dev work (writes in project, test runs, git commits) gets approved.
-3. **Ask the user** — only things the LLM flags as genuinely risky (force pushes, credential access, operations outside project, `sudo`).
+2. **Approval memory** — SQLite-backed cache. Checks if the same request (exact match) or a similar one (pattern match) was previously approved. LLM SAFE decisions cached for 24h, user approvals for 30 days.
+3. **LLM auto-approve** — remaining requests go to the checker LLM. Normal dev work gets approved and cached.
+4. **Ask the user** — things the LLM flags as risky. If the user approves and the tool runs, the `PostToolUse` hook confirms the approval in the DB for future reuse.
 
 Uses `cli` mode by default (`claude --print`), so it reuses the Claude Code session — no separate API key needed. Set `HOOK_LLM_MODE=api` for direct Anthropic API calls.
+
+#### Approval memory
+
+Pattern normalization extracts the safety-relevant shape: tool + base command + dangerous flags (for Bash), or tool + parent directory (for file tools). Dangerous flags (e.g. `--force`, `-rf`) get their own patterns, so approving `git push` does **not** auto-approve `git push --force`.
+
+Pre/Post hook coordination uses `tool_use_id`: PreToolUse writes a pending row, PostToolUse (fires only if the tool ran, i.e. user approved) flips it to confirmed. Stale pending entries are cleaned up after 60s.
 
 ### OpenCode plugin (`safety-gate.ts`)
 
@@ -39,6 +46,18 @@ Same flow but only API mode (requires `ANTHROPIC_API_KEY`). Unsafe operations th
 | LLM modes | CLI (`claude --print`, default) or API | API only |
 | Env var prefix | `HOOK_*` / `HAIKU_HOOK_*` | `SAFETY_GATE_*` |
 | Policy location | Same directory as hook script | `.opencode/safety-policy.md` or `SAFETY_GATE_POLICY` |
+
+## Environment variables (Claude Code hook)
+
+| Variable | Default | Description |
+|---|---|---|
+| `HOOK_LLM_MODEL` | `claude-haiku-4-5-20251001` | Model for the checker LLM |
+| `HOOK_LLM_MODE` | `cli` | `cli` (claude --print) or `api` (direct HTTP) |
+| `HOOK_TIMEOUT` | `15` | Timeout in seconds for LLM calls |
+| `HAIKU_HOOK_DISABLED` | `0` | `1` to disable the hook entirely |
+| `HOOK_MEMORY_ENABLED` | `1` | `0` to disable approval memory |
+| `HOOK_MEMORY_USER_TTL` | `2592000` (30d) | TTL for user approvals |
+| `HOOK_MEMORY_LLM_TTL` | `86400` (24h) | TTL for cached LLM SAFE decisions |
 
 ## No build/test/lint
 

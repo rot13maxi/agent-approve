@@ -125,11 +125,15 @@ merge_settings() {
     if command -v jq &>/dev/null; then
         local merged
         merged=$(printf '%s\n%s\n' "$existing" "$snippet" | jq -s '
-            if .[0].hooks.PreToolUse then
-                .[0] * {hooks: {PreToolUse: (.[0].hooks.PreToolUse + .[1].hooks.PreToolUse)}}
-            else
-                .[0] * .[1]
-            end
+            .[0] as $base | .[1] as $new |
+            reduce ($new.hooks | keys[]) as $event (
+                $base;
+                if .hooks[$event] then
+                    .hooks[$event] += $new.hooks[$event]
+                else
+                    .hooks[$event] = $new.hooks[$event]
+                end
+            )
         ')
         printf '%s\n' "$merged" > "$target"
         success "  settings.json — merged (jq)"
@@ -189,11 +193,13 @@ remove_hook_from_settings() {
     if command -v jq &>/dev/null; then
         local result
         result=$(jq '
-            if .hooks.PreToolUse then
-                .hooks.PreToolUse |= map(select(.hooks | all(.command | test("haiku-safety-hook") | not)))
-                | if .hooks.PreToolUse == [] then del(.hooks.PreToolUse) else . end
-                | if .hooks == {} then del(.hooks) else . end
-            else . end
+            reduce ["PreToolUse", "PostToolUse"] as $event (.;
+                if .hooks[$event] then
+                    .hooks[$event] |= map(select(.hooks | all(.command | test("haiku-safety-hook") | not)))
+                    | if .hooks[$event] == [] then del(.hooks[$event]) else . end
+                else . end
+            )
+            | if .hooks == {} then del(.hooks) else . end
         ' "$target")
         printf '%s\n' "$result" > "$target"
         success "  settings.json — hook removed (jq)"
@@ -208,15 +214,17 @@ import json, sys
 with open(sys.argv[1]) as f:
     data = json.load(f)
 
-if 'hooks' in data and 'PreToolUse' in data['hooks']:
-    data['hooks']['PreToolUse'] = [
-        entry for entry in data['hooks']['PreToolUse']
-        if not any('haiku-safety-hook' in h.get('command', '') for h in entry.get('hooks', []))
-    ]
-    if not data['hooks']['PreToolUse']:
-        del data['hooks']['PreToolUse']
-    if not data['hooks']:
-        del data['hooks']
+for event in ['PreToolUse', 'PostToolUse']:
+    if 'hooks' in data and event in data['hooks']:
+        data['hooks'][event] = [
+            entry for entry in data['hooks'][event]
+            if not any('haiku-safety-hook' in h.get('command', '') for h in entry.get('hooks', []))
+        ]
+        if not data['hooks'][event]:
+            del data['hooks'][event]
+
+if 'hooks' in data and not data['hooks']:
+    del data['hooks']
 
 print(json.dumps(data, indent=2))
 " "$target" > "${target}.tmp" && mv "${target}.tmp" "$target"
@@ -266,6 +274,18 @@ install_claude_code() {
             "type": "command",
             "command": "$hook_cmd",
             "timeout": 15000
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "$hook_cmd",
+            "timeout": 5000
           }
         ]
       }
@@ -371,7 +391,7 @@ uninstall_claude_code() {
     info ""
     info "Removing files..."
 
-    for f in "$hooks_dir/haiku-safety-hook.py" "$hooks_dir/safety-policy.md"; do
+    for f in "$hooks_dir/haiku-safety-hook.py" "$hooks_dir/safety-policy.md" "$hooks_dir/approvals.db" "$hooks_dir/approvals.db-wal" "$hooks_dir/approvals.db-shm"; do
         if [ -f "$f" ]; then
             rm "$f"
             success "  $(basename "$f") — removed"

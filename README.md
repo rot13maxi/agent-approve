@@ -19,6 +19,13 @@ Agent wants to run a tool
   └──────┬──────────────┘
          no
          ▼
+  ┌──────────────────┐
+  │ Previously        │
+  │ approved?         │── yes ──→ Allow (from memory, no LLM call)
+  │ (approval memory) │
+  └──────┬───────────┘
+         no
+         ▼
   ┌──────────────┐
   │ Call checker  │──→ tool name + input + safety-policy.md
   │ LLM (~1-2s)  │
@@ -29,8 +36,8 @@ Agent wants to run a tool
   SAFE      UNSAFE
     │         │
     ▼         ▼
-  Allow    Claude Code: "ask" (you see permission prompt)
-           OpenCode:    throw (tool blocked, agent told why)
+  Allow +   Claude Code: "ask" → user approves → remembered
+  cache     OpenCode:    throw (tool blocked, agent told why)
 ```
 
 ## Quick Start
@@ -60,10 +67,27 @@ To uninstall:
 | `HOOK_LLM_MODE` | `cli` (`cli` or `api`) | How to call the checker |
 | `HOOK_TIMEOUT` | `15` (seconds) | How long to wait |
 | `HAIKU_HOOK_DISABLED` | `0` | Set to `1` to bypass entirely |
+| `HOOK_MEMORY_ENABLED` | `1` | Set to `0` to disable approval memory |
+| `HOOK_MEMORY_USER_TTL` | `2592000` (30 days) | How long user approvals are remembered |
+| `HOOK_MEMORY_LLM_TTL` | `86400` (24 hours) | How long LLM SAFE decisions are cached |
 
 The default `cli` mode shells out to `claude --print` — no separate API key needed,
 it reuses your logged-in session. Set `HOOK_LLM_MODE=api` to call the Anthropic API
 directly (requires `ANTHROPIC_API_KEY`), which is faster but needs its own credentials.
+
+#### Approval memory
+
+The hook remembers past decisions in a SQLite database (`approvals.db`, next to the hook script). When the same or similar request comes in again, it's auto-approved without an LLM call.
+
+- **LLM SAFE decisions** are cached for 24 hours (configurable via `HOOK_MEMORY_LLM_TTL`)
+- **User approvals** are remembered for 30 days (configurable via `HOOK_MEMORY_USER_TTL`)
+- Pattern matching ensures `git push` approval does **not** auto-approve `git push --force` — dangerous flags produce distinct patterns
+- The `PostToolUse` hook confirms user approvals: PreToolUse writes a pending entry, PostToolUse (fires only after the tool runs) confirms it
+
+To inspect the database:
+```bash
+sqlite3 .claude/hooks/approvals.db "SELECT tool_name, pattern, source, status, datetime(created_at, 'unixepoch') FROM approvals"
+```
 
 ### OpenCode
 
