@@ -481,10 +481,13 @@ def call_llm_api(prompt: str) -> dict:
 
 def call_llm_cli(prompt: str) -> dict:
     try:
+        # Disable the hook when calling claude internally to prevent infinite recursion
+        env = os.environ.copy()
+        env["HAIKU_HOOK_DISABLED"] = "1"
         result = subprocess.run(
             ["claude", "--print", "--output-format", "text",
              "--model", MODEL, "--no-session-persistence", prompt],
-            capture_output=True, text=True, timeout=TIMEOUT,
+            capture_output=True, text=True, timeout=TIMEOUT, env=env,
         )
         text = result.stdout.strip().removeprefix("```json").removesuffix("```").strip()
         return json.loads(text)
